@@ -8,6 +8,11 @@ The version of the tree is in [`VERSION`](VERSION); releases are tagged `vX.Y.Z`
 
 ## [Unreleased]
 
+### Fixed
+
+- The offline catalog accepts an explicit chart pin when a repository
+  publishes only pre-releases of that chart. The v2 version checks still apply.
+
 ## [0.2.0] - 2026-12-19
 
 Upgrading from 0.1.0 needs a few steps before `make helm-apply`; see

@@ -181,11 +181,22 @@ def main():
     # that meets the constraint.
     index = yaml.safe_load(get(CHARTS_URL + "index.yaml"))["entries"]
     want = {}
+    # Validate explicit pins before deciding that a chart without a stable
+    # release cannot be bundled. A pin still has to meet the catalog checks.
+    for p in a.pin:
+        name, _, ver = p.partition("=")
+        e = next((e for e in index.get(name, []) if e["version"] == ver), None)
+        if e is None:
+            raise SystemExit(f"--pin {p}: {CHARTS_URL} has no such release")
+        want[(name, ver)] = e
+
     for name in sorted({c[0] for c in constraints}):
         if name not in index:
             raise SystemExit(f"the catalog names chart {name!r}, which {CHARTS_URL} does not publish")
         releases = [e for e in index[name] if vkey(e["version"])]
         if not releases:
+            if any(n == name for n, _ in want):
+                continue
             raise SystemExit(f"{CHARTS_URL} publishes only pre-releases of {name}; --pin one to bundle it")
         newest = max(releases, key=lambda e: vkey(e["version"]))
         want[(name, newest["version"])] = newest
@@ -196,12 +207,6 @@ def main():
         if fits:
             best = max(fits, key=lambda e: vkey(e["version"]) or bound(e["version"]) or ())
             want[(name, best["version"])] = best
-    for p in a.pin:
-        name, _, ver = p.partition("=")
-        e = next((e for e in index.get(name, []) if e["version"] == ver), None)
-        if e is None:
-            raise SystemExit(f"--pin {p}: {CHARTS_URL} has no such release")
-        want[(name, ver)] = e
 
     out_entries = {}
     for (name, ver), e in sorted(want.items()):
