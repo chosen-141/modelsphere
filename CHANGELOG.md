@@ -8,6 +8,12 @@ The version of the tree is in [`VERSION`](VERSION); releases are tagged `vX.Y.Z`
 
 ## [Unreleased]
 
+### Fixed
+
+- Helm status reads every page of releases. An installed chart after the first
+  256 entries no longer shows as missing, and large lists no longer exceed
+  the argument size limit when comparing them with helmfile.
+
 ## [0.2.0] - 2026-12-19
 
 Upgrading from 0.1.0 needs a few steps before `make helm-apply`; see

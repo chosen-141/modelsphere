@@ -47,8 +47,9 @@ for bin in helmfile helm jq; do
 done
 
 # Bare mktemp: GNU mktemp rejects `-t helm_status` ("too few X's in template").
-err=$(mktemp)
-trap 'rm -f "$err"' EXIT
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+err="$tmp/stderr"
 
 # A selector narrows the DECLARED side only, so everything filtered out would
 # come back as "unmanaged". Suppress that noise instead of lying.
@@ -71,15 +72,34 @@ fi
 # them, and a half-finished upgrade is exactly the row worth seeing. Not `--all`,
 # which Helm 4 dropped — these per-status flags exist in both helm 3 and 4, and
 # they also leave out the superseded/uninstalled history rows.
-if ! actual=$(helm list --all-namespaces --deployed --failed --pending --uninstalling \
-        --output json 2>"$err"); then
-    cat "$err" >&2
-    echo "helm_status.sh: helm list failed — is the cluster reachable? (kubectl config current-context)" >&2
-    exit 1
-fi
-[ -n "$actual" ] || actual='[]' 
+# Helm returns at most 256 rows by default. Even --max 0 is a server
+# default, not a request for every release. Keep the pages off the command
+# line as a large cluster can exceed the per-argument size limit for jq.
+printf '%s\n' "$desired" >"$tmp/desired"
+offset=0
+limit=256
+while :; do
+    if ! helm list --all-namespaces --deployed --failed --pending --uninstalling \
+            --max "$limit" --offset "$offset" --output json >"$tmp/page" 2>"$err"; then
+        cat "$err" >&2
+        echo "helm_status.sh: helm list failed at offset $offset — is the cluster reachable? (kubectl config current-context)" >&2
+        exit 1
+    fi
+    if ! count=$(jq -s '
+        if length == 0 then 0
+        elif length == 1 and (.[0] | type == "array") then .[0] | length
+        else error("expected an array from helm list") end
+    ' "$tmp/page"); then
+        echo "helm_status.sh: invalid helm list response at offset $offset" >&2
+        exit 1
+    fi
+    cat "$tmp/page" >>"$tmp/actual"
+    printf '\n' >>"$tmp/actual"
+    if ((count < limit)); then break; fi
+    offset=$((offset + count))
+done
 
-rows=$(jq -n --argjson desired "$desired" --argjson actual "$actual" --argjson selected "$selected" '
+rows=$(jq -n --slurpfile declarations "$tmp/desired" --slurpfile pages "$tmp/actual" --argjson selected "$selected" '
   # helm reports chart as "<name>-<version>", with both halves free to contain
   # dashes. Anchor on the version: greedy prefix, then backtrack until the tail
   # parses as a semver, so "rook-ceph-v1.20.6" and "chart-1.2.3-rc.1" both split.
@@ -89,8 +109,8 @@ rows=$(jq -n --argjson desired "$desired" --argjson actual "$actual" --argjson s
 
   def key: .namespace + "/" + .name;
 
-  ($desired | map({key: key, value: .}) | from_entries)                    as $D
-  | ($actual
+  ($declarations[0] | map({key: key, value: .}) | from_entries)                    as $D
+  | ($pages | [ .[][] ]
       # Belt and braces: history rows must never count as "what is running now".
       | map(select(.status != "superseded" and .status != "uninstalled"))
       | map({key: key, value: .}) | from_entries)                          as $A
