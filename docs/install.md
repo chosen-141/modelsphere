@@ -262,6 +262,13 @@ A component the cluster has and this repo should not touch has no `enabled` key
 for it -- leave it out of the helmfile's reach, or set the key true and let the
 repo own it from now on.
 
+If this repo manages Cilium, keep the installed `cilium.clusterName` in the
+environment file. Read it with
+`kubectl -n kube-system get cm cilium-config -o jsonpath='{.data.cluster-name}'`
+(use your Cilium namespace). The presync check stops a name change before
+the upgrade because Hubble reuses certificates for the old name and the
+relay would fail its TLS handshake.
+
 **Upgrading a stack that is already installed** also needs `make helm-bootstrap
 ENV=<env>` (or `make helm-crds ENV=<env>`) first: helm installs a chart's `crds/`
 only on the first install, so a chart that gained a CRD since the installed
