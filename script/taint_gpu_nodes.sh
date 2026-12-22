@@ -41,6 +41,40 @@ case "${1:-}" in
     ;;
 esac
 
+# The plugin may be gone by the time we roll back. Look for the exact taint
+# instead of rediscovering the hardware. Check the UID and taint in the same
+# patch as the removal so a replacement node or a reordered list is safe.
+if [ "$mode" = remove ]; then
+    targets=$(kubectl get nodes -o json | python3 -c '
+import json, sys
+key, value, effect = sys.argv[1:]
+for node in json.load(sys.stdin)["items"]:
+    meta = node["metadata"]
+    for index, taint in enumerate(node["spec"].get("taints") or []):
+        if (taint["key"], taint.get("value"), taint["effect"]) != (key, value, effect):
+            continue
+        path = "/spec/taints/" + str(index)
+        patch = [
+            {"op": "test", "path": "/metadata/uid", "value": meta["uid"]},
+            {"op": "test", "path": path, "value": taint},
+            {"op": "remove", "path": path},
+        ]
+        print(meta["name"], json.dumps(patch), sep="\t")
+' "$TAINT_KEY" "$TAINT_VALUE" "$TAINT_EFFECT")
+    if [ -z "$targets" ]; then
+        echo "No nodes carry ${TAINT_KEY}=${TAINT_VALUE}:${TAINT_EFFECT}"
+        exit 0
+    fi
+    status=0
+    while IFS=$'\t' read -r node patch; do
+        if ! kubectl patch node "$node" --type=json -p "$patch"; then
+            echo "Failed to remove the taint on $node. Check its current taints before retrying." >&2
+            status=1
+        fi
+    done <<< "$targets"
+    exit "$status"
+fi
+
 # 先探一下集群通不通。不然 kubectl 连不上时两个查询都静默返回空，
 # 会被下面误报成"集群里没有 GPU 节点"。
 if ! kubectl get nodes -o name >/dev/null 2>&1; then
@@ -82,13 +116,6 @@ dry-run)
 apply)
     echo "$gpu_nodes" | while read -r n; do
         kubectl taint nodes "$n" "${TAINT_KEY}=${TAINT_VALUE}:${TAINT_EFFECT}" --overwrite
-    done
-    ;;
-remove)
-    echo "$gpu_nodes" | while read -r n; do
-        # key=value:effect- 只摘掉完全匹配的那条，节点上没有时 kubectl 会报 not found，忽略。
-        kubectl taint nodes "$n" "${TAINT_KEY}=${TAINT_VALUE}:${TAINT_EFFECT}-" 2>/dev/null ||
-            echo "  $n: 没有该污点，跳过"
     done
     ;;
 esac
