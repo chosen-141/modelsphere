@@ -41,7 +41,25 @@ esac
 # objects does nothing -- but it does add CRDs nobody asked for.
 found=0
 bad=0
-for c in $(find "$d" -type d -name crds | sort); do
+# Helm also loads charts/*.tgz without unpacking them into the parent's
+# directory. Visit each packaged dependency in its own temporary directory.
+find "$d" -type d \( -name crds -o -name charts \) >"$d/dirs"
+sort "$d/dirs" >"$d/ordered"
+while IFS= read -r c; do
+  if [ "${c##*/}" = charts ]; then
+    [ -f "$c/../Chart.yaml" ] || continue
+    for dep in "$c"/*.tgz; do
+      [ -f "$dep" ] || continue
+      # A broken dependency belongs to the chart we already fetched. Do
+      # not propagate the optional top-level fetch warning (status 2).
+      if ! sh "$0" "$dep" </dev/null; then
+        echo "apply-crds: $ref: failed dependency $(basename "$dep")" >&2
+        bad=$((bad + 1))
+      fi
+      found=$((found + 1))
+    done
+    continue
+  fi
   for f in "$c"/*.yaml "$c"/*.yml "$c"/*.json; do
     [ -f "$f" ] || continue
     # Quoted kinds and .json are both legal in crds/ and both read the same way.
@@ -53,14 +71,14 @@ for c in $(find "$d" -type d -name crds | sort); do
     # Counted rather than left to set -e, so a CRD the API rejects does not
     # stop the chart's remaining ones from being tried -- the same promise
     # helm-crds.sh makes across charts.
-    if kubectl apply --server-side --force-conflicts -f "$f"; then
+    if kubectl apply --server-side --force-conflicts -f "$f" </dev/null; then
       found=$((found + 1))
     else
       echo "apply-crds: $ref: could not apply $(basename "$f")" >&2
       bad=$((bad + 1))
     fi
   done
-done
+done <"$d/ordered"
 
 [ "$bad" -eq 0 ] || exit 1
 [ "$found" -gt 0 ] || echo "apply-crds: $ref carries no CRDs, nothing to do"
