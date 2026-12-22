@@ -34,7 +34,7 @@ case "$ARCH" in
   *)     CRANE_ARCH=$ARCH ;;
 esac
 
-# name|url|kind   kind: bin (chmod +x), tar (unpack on install), image (docker load)
+# name|url|kind|expected archive member (tar only)   kind: bin (chmod +x), tar (unpack on install), image (docker load)
 #
 # containerd is the STATIC build: the dynamic one needs glibc >= 2.32 and does
 # not start on Kylin V10 or openEuler 20.03 (glibc 2.28) -- measured on a
@@ -51,17 +51,24 @@ kubeadm|https://dl.k8s.io/release/$KUBE_VERSION/bin/linux/$ARCH/kubeadm|bin
 kubelet|https://dl.k8s.io/release/$KUBE_VERSION/bin/linux/$ARCH/kubelet|bin
 kubectl|https://dl.k8s.io/release/$KUBE_VERSION/bin/linux/$ARCH/kubectl|bin
 runc|https://github.com/opencontainers/runc/releases/download/$RUNC_VERSION/runc.$ARCH|bin
-containerd.tar.gz|https://github.com/containerd/containerd/releases/download/v$CONTAINERD_VERSION/containerd-static-$CONTAINERD_VERSION-linux-$ARCH.tar.gz|tar
-cni-plugins.tgz|https://github.com/containernetworking/plugins/releases/download/$CNI_PLUGINS_VERSION/cni-plugins-linux-$ARCH-$CNI_PLUGINS_VERSION.tgz|tar
-helm.tar.gz|https://get.helm.sh/helm-$HELM_VERSION-linux-$ARCH.tar.gz|tar
-helmfile.tar.gz|https://github.com/helmfile/helmfile/releases/download/v$HELMFILE_VERSION/helmfile_${HELMFILE_VERSION}_linux_$ARCH.tar.gz|tar
-helm-diff.tgz|https://github.com/databus23/helm-diff/releases/download/$HELM_DIFF_VERSION/helm-diff-linux-$ARCH.tgz|tar
-crane.tar.gz|https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_$CRANE_ARCH.tar.gz|tar
-nerdctl.tar.gz|https://github.com/containerd/nerdctl/releases/download/v$NERDCTL_VERSION/nerdctl-$NERDCTL_VERSION-linux-$ARCH.tar.gz|tar
+containerd.tar.gz|https://github.com/containerd/containerd/releases/download/v$CONTAINERD_VERSION/containerd-static-$CONTAINERD_VERSION-linux-$ARCH.tar.gz|tar|bin/containerd
+cni-plugins.tgz|https://github.com/containernetworking/plugins/releases/download/$CNI_PLUGINS_VERSION/cni-plugins-linux-$ARCH-$CNI_PLUGINS_VERSION.tgz|tar|bridge
+helm.tar.gz|https://get.helm.sh/helm-$HELM_VERSION-linux-$ARCH.tar.gz|tar|linux-$ARCH/helm
+helmfile.tar.gz|https://github.com/helmfile/helmfile/releases/download/v$HELMFILE_VERSION/helmfile_${HELMFILE_VERSION}_linux_$ARCH.tar.gz|tar|helmfile
+helm-diff.tgz|https://github.com/databus23/helm-diff/releases/download/$HELM_DIFF_VERSION/helm-diff-linux-$ARCH.tgz|tar|diff/plugin.yaml
+crane.tar.gz|https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_$CRANE_ARCH.tar.gz|tar|crane
+nerdctl.tar.gz|https://github.com/containerd/nerdctl/releases/download/v$NERDCTL_VERSION/nerdctl-$NERDCTL_VERSION-linux-$ARCH.tar.gz|tar|nerdctl
 containerd.service|file://$REPO_ROOT/offline/units/containerd.service|unit
 kubelet.service|file://$REPO_ROOT/offline/units/kubelet.service|unit
 10-kubeadm.conf|file://$REPO_ROOT/offline/units/10-kubeadm.conf|unit
 EOF
+}
+
+# List the entire archive so a truncated download fails even if the member
+# came first. With pipefail, grep -q could also reject a valid large archive
+# by closing its input before tar finishes.
+archive_ok() {
+  tar -tzf "$1" 2>/dev/null | sed 's#^\./##' | grep -Fx -- "$2" >/dev/null
 }
 
 # os/arch of a single-platform OCI layout (what `crane pull --platform`
@@ -105,7 +112,7 @@ case "${1:-}" in
     command -v curl >/dev/null || { echo "curl not found" >&2; exit 1; }
     mkdir -p "$TOOLS"
     echo "==> tools -> $TOOLS"
-    while IFS='|' read -r name url _; do
+    while IFS='|' read -r name url kind member; do
       [ -z "$name" ] && continue
       # Idempotent: a partial download is the thing you least want to carry to a
       # site with no way to re-fetch, so an existing non-empty file is kept and
@@ -117,14 +124,16 @@ case "${1:-}" in
       # binaries and control-plane images disagree, reported as missing=0.
       _stamp="$TOOLS/.versions/$name"
       _want=$(printf '%s' "$url" | md5sum 2>/dev/null | cut -d' ' -f1 || printf '%s' "$url" | md5)
-      if [ -s "$TOOLS/$name" ] && [ "$(cat "$_stamp" 2>/dev/null)" = "$_want" ]; then
+      if [ -s "$TOOLS/$name" ] && [ "$(cat "$_stamp" 2>/dev/null)" = "$_want" ] &&
+         { [ "$kind" != tar ] || archive_ok "$TOOLS/$name" "$member"; }; then
         echo "    have $name"; continue
       fi
       if [ -s "$TOOLS/$name" ]; then
-        echo "    re-fetching $name -- its source URL changed (a version bump)" >&2
+        echo "    re-fetching $name -- source changed or cached payload is invalid" >&2
       fi
       printf '    %-22s' "$name"
-      if curl -fsSL -o "$TOOLS/$name.part" "$url"; then
+      if curl -fsSL -o "$TOOLS/$name.part" "$url" &&
+         { [ "$kind" != tar ] || archive_ok "$TOOLS/$name.part" "$member"; }; then
         mv "$TOOLS/$name.part" "$TOOLS/$name"
         mkdir -p "$TOOLS/.versions" && printf '%s' "$_want" > "$_stamp"
         echo "$(du -h "$TOOLS/$name" | cut -f1)"
@@ -277,9 +286,12 @@ RETAG
 
   verify)
     miss=0
-    while IFS='|' read -r name _ _; do
+    while IFS='|' read -r name _ kind member; do
       [ -z "$name" ] && continue
-      if [ -s "$TOOLS/$name" ]; then printf '  OK   %-22s %s\n' "$name" "$(du -h "$TOOLS/$name" | cut -f1)"
+      if [ -s "$TOOLS/$name" ] && [ "$kind" = tar ] && ! archive_ok "$TOOLS/$name" "$member"; then
+        printf '  WRONG %s is unreadable or lacks %s\n' "$name" "$member"
+        miss=$((miss+1))
+      elif [ -s "$TOOLS/$name" ]; then printf '  OK   %-22s %s\n' "$name" "$(du -h "$TOOLS/$name" | cut -f1)"
       else printf '  MISS %s\n' "$name"; miss=$((miss+1)); fi
     done < <(manifest)
     for extra in registry.tar kubeadm-images.txt; do
@@ -314,23 +326,24 @@ RETAG
     install -m0755 "$TOOLS/kubeadm" "$TOOLS/kubelet" "$TOOLS/kubectl" /usr/local/bin/
     install -m0755 "$TOOLS/runc" /usr/local/sbin/runc
     tar -C /usr/local -xzf "$TOOLS/containerd.tar.gz"
-    mkdir -p /opt/cni/bin && tar -C /opt/cni/bin -xzf "$TOOLS/cni-plugins.tgz"
+    mkdir -p /opt/cni/bin
+    tar -C /opt/cni/bin -xzf "$TOOLS/cni-plugins.tgz"
     tmp=$(mktemp -d)
-    tar -C "$tmp" -xzf "$TOOLS/helm.tar.gz" && install -m0755 "$tmp"/*/helm /usr/local/bin/helm
-    tar -C "$tmp" -xzf "$TOOLS/helmfile.tar.gz" && install -m0755 "$tmp"/helmfile /usr/local/bin/helmfile
-    rm -rf "$tmp"
+    trap 'rm -rf "$tmp"' EXIT
+    tar -C "$tmp" -xzf "$TOOLS/helm.tar.gz"
+    install -m0755 "$tmp/linux-$ARCH/helm" /usr/local/bin/helm
+    tar -C "$tmp" -xzf "$TOOLS/helmfile.tar.gz"
+    install -m0755 "$tmp"/helmfile /usr/local/bin/helmfile
 
     # crane: the loader moves images with it rather than docker, so the bundle
     # keeps the manifests it was built from -- digests included.
-    tmp2=$(mktemp -d)
-    tar -C "$tmp2" -xzf "$TOOLS/crane.tar.gz" crane 2>/dev/null && install -m0755 "$tmp2/crane" /usr/local/bin/crane
-    rm -rf "$tmp2"
+    tar -C "$tmp" -xzf "$TOOLS/crane.tar.gz"
+    install -m0755 "$tmp/crane" /usr/local/bin/crane
 
     # nerdctl: what step 2 (offline_registry.sh) runs the registry with when
     # the host has no docker. It talks to the containerd installed above.
-    tmp3=$(mktemp -d)
-    tar -C "$tmp3" -xzf "$TOOLS/nerdctl.tar.gz" nerdctl && install -m0755 "$tmp3/nerdctl" /usr/local/bin/nerdctl
-    rm -rf "$tmp3"
+    tar -C "$tmp" -xzf "$TOOLS/nerdctl.tar.gz"
+    install -m0755 "$tmp/nerdctl" /usr/local/bin/nerdctl
 
     # helm-diff, which `helmfile apply` and `helmfile diff` both shell out to.
     # `make helm-deps` installs it by cloning GitHub, which an air-gapped site
@@ -342,7 +355,8 @@ RETAG
     # is worse -- a non-zero exit nobody should have to interpret).
     plugins=$(helm env HELM_PLUGINS 2>/dev/null | tr -d '"')
     plugins=${plugins:-$HOME/.local/share/helm/plugins}
-    mkdir -p "$plugins" && tar -C "$plugins" -xzf "$TOOLS/helm-diff.tgz"
+    mkdir -p "$plugins"
+    tar -C "$plugins" -xzf "$TOOLS/helm-diff.tgz"
 
     # The units ship separately from the binaries they start: containerd's
     # release tarball holds bin/ and nothing else, and kubelet has no unit of
