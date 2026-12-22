@@ -447,7 +447,13 @@ if [ -f "$KUBEADM_LIST" ]; then
     rm -f /tmp/.push_out.$$
   done < "$KUBEADM_LIST" 3</tmp/.kubeadm_target.$$
   rm -f /tmp/.kubeadm_target.$$
-  [ "$DRY_RUN" = false ] && echo "    pushed=$ka_ok failed=$ka_bad"
+  if [ "$DRY_RUN" = false ]; then
+    echo "    pushed=$ka_ok failed=$ka_bad"
+    if [ "$ka_bad" -gt 0 ]; then
+      echo "    kubeadm images are incomplete. Fix the missing layouts or failed pushes and rerun offline-load before kubeadm init." >&2
+      exit 1
+    fi
+  fi
 fi
 
 # --------------------------------------------------------------------- charts

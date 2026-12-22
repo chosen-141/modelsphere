@@ -8,6 +8,12 @@ The version of the tree is in [`VERSION`](VERSION); releases are tagged `vX.Y.Z`
 
 ## [Unreleased]
 
+### Fixed
+
+- `make offline-load` now fails if a listed kubeadm image is missing or
+  either of its registry pushes fails. It used to print deployment
+  instructions and return success even with an incomplete control plane.
+
 ## [0.2.0] - 2026-12-19
 
 Upgrading from 0.1.0 needs a few steps before `make helm-apply`; see
