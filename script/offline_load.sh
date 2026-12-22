@@ -21,7 +21,7 @@
 #    real list that case does not arise: all 71 addresses stay distinct without
 #    it, and every org in the list comes from exactly one host. Should a chart
 #    ever move registry without changing its path, two internal copies would
-#    collide silently -- so check for that when bumping charts.
+#    collide. Check the final names before uploading any workload image.
 #
 #    An image already under <registry> is left alone rather than prefixed
 #    again: our own images arrive as <registry>/autoconfig already, and
@@ -172,12 +172,13 @@ _mirror_path() {
 loaded=0; pushed=0; skipped=0; failed=0
 # Every name this load pushes, with the image behind it -- the swiss-name pass
 # below must not land on one of them with a different image.
-_targets=$(mktemp); trap 'rm -f "$_targets"' EXIT
-while read -r img; do
+_stage=$(mktemp -d); trap 'rm -rf "$_stage"' EXIT
+_targets="$_stage/targets"
+_plan="$_stage/plan"
+: > "$_plan"
+while read -r img || [ -n "$img" ]; do
   [ -z "$img" ] && continue
   case "$img" in */*:*) ;; *) skipped=$((skipped+1)); continue ;; esac
-
-  dir="$BUNDLE/images/$(echo "$img" | tr '/:@' '___')"
 
   # Same rule as the *-offline-images.yaml.gotmpl files, and it has two halves:
   #
@@ -233,7 +234,32 @@ while read -r img; do
   esac
 
   mirror_target="$REGISTRY/$(_mirror_path "$src_ref")"
-  printf '%s %s\n%s %s\n' "${target%@sha256:*}" "$img" "${mirror_target%@sha256:*}" "$img" >> "$_targets"
+  printf '%s %s %s\n' "$img" "$target" "$mirror_target" >> "$_plan"
+done < "$BUNDLE/images.txt"
+
+# The builder checks mirror paths, but only the loader knows the final
+# rewrite prefix. 4pdosc/worker:v1 and quay.io/worker:v1 pass that check,
+# then both become <site>/worker:v1. Check both aliases before the first
+# push. Keep the digest in the source identity: two pins can share a tag.
+awk '
+function record(dest, img,    identity) {
+  identity = img
+  sub(/^docker[.]io\//, "", identity)
+  if ((dest in seen) && seen[dest] != identity) {
+    print "    COLLISION: " original[dest] " and " img " both become " dest > "/dev/stderr"
+    failed = 1
+  } else if (!(dest in seen)) {
+    seen[dest] = identity
+    original[dest] = img
+    print dest, img
+  }
+}
+{ record($2, $1); if ($2 != $3) record($3, $1) }
+END { if (failed) exit 1 }
+' "$_plan" > "$_targets"
+
+while read -r img target mirror_target; do
+  dir="$BUNDLE/images/$(echo "$img" | tr '/:@' '___')"
   if [ "$DRY_RUN" = true ]; then
     echo "    would push: $img -> $target"
     [ "$mirror_target" != "$target" ] && echo "    would push: $img -> $mirror_target (mirror name)"
@@ -278,7 +304,7 @@ while read -r img; do
     fi
   fi
   rm -f /tmp/.push_out.$$
-done < "$BUNDLE/images.txt"
+done < "$_plan"
 
 # Engine images once more, under the name swiss's image mirror asks for. swissd
 # composes an engine address as <registry.mirror>/<last path segment>:<tag> --

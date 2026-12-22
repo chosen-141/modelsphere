@@ -8,6 +8,11 @@ The version of the tree is in [`VERSION`](VERSION); releases are tagged `vX.Y.Z`
 
 ## [Unreleased]
 
+### Fixed
+
+- Offline loads now stop before the first push if the site rewrite or
+  a mirror alias maps two different workload images to the same tag.
+
 ## [0.2.0] - 2026-12-19
 
 Upgrading from 0.1.0 needs a few steps before `make helm-apply`; see
